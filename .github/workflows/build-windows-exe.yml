@@ -1,0 +1,129 @@
+name: Build CR Restaurants Data Windows EXE
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cr_restaurants_data_exe.zip"
+      - ".github/workflows/build-windows-exe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: ""
+
+      - name: Extract and prepare Electron project
+        id: prepare
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:GITHUB_WORKSPACE "cr_restaurants_data_exe.zip"
+          if (-not (Test-Path $archive)) { throw "cr_restaurants_data_exe.zip was not found in the repository root." }
+
+          $extractDir = Join-Path $env:RUNNER_TEMP "cr-restaurants-source"
+          if (Test-Path $extractDir) { Remove-Item $extractDir -Recurse -Force }
+          New-Item -ItemType Directory -Path $extractDir | Out-Null
+          Expand-Archive -LiteralPath $archive -DestinationPath $extractDir -Force
+
+          Write-Host "Extracted project files:"
+          Get-ChildItem -LiteralPath $extractDir -Recurse -File |
+            Select-Object -First 60 -ExpandProperty FullName |
+            ForEach-Object { Write-Host $_ }
+
+          $manifest = Get-ChildItem -LiteralPath $extractDir -Filter "package.json" -File -Recurse |
+            Sort-Object { $_.FullName.Length } |
+            Select-Object -First 1
+          if (-not $manifest) {
+            throw "No package.json was found in the ZIP. This workflow expects an Electron project."
+          }
+
+          $projectDir = $manifest.DirectoryName
+          $pkg = Get-Content -LiteralPath $manifest.FullName -Raw | ConvertFrom-Json
+          if (-not $pkg.version) { $pkg | Add-Member -NotePropertyName version -NotePropertyValue "1.0.0" -Force }
+          if (-not $pkg.name) { $pkg | Add-Member -NotePropertyName name -NotePropertyValue "cr-restaurants-data" -Force }
+          if (-not $pkg.productName) { $pkg | Add-Member -NotePropertyName productName -NotePropertyValue "CR Restaurants Data" -Force }
+
+          if (-not $pkg.PSObject.Properties["build"] -or $null -eq $pkg.build) {
+            $pkg | Add-Member -NotePropertyName build -NotePropertyValue ([pscustomobject]@{}) -Force
+          }
+          if (-not $pkg.build.PSObject.Properties["appId"]) {
+            $pkg.build | Add-Member -NotePropertyName appId -NotePropertyValue "com.cr7.restaurantsdata" -Force
+          }
+          if (-not $pkg.build.PSObject.Properties["nsis"] -or $null -eq $pkg.build.nsis) {
+            $pkg.build | Add-Member -NotePropertyName nsis -NotePropertyValue ([pscustomobject]@{}) -Force
+          }
+
+          # One-click, per-user installer; do not show the machine-scope chooser.
+          $pkg.build.nsis | Add-Member -NotePropertyName oneClick -NotePropertyValue $true -Force
+          $pkg.build.nsis | Add-Member -NotePropertyName perMachine -NotePropertyValue $false -Force
+          $pkg.build.nsis | Add-Member -NotePropertyName runAfterFinish -NotePropertyValue $true -Force
+          $pkg.build.nsis.PSObject.Properties.Remove("allowToChangeInstallationDirectory")
+
+          $pkg | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $manifest.FullName -Encoding UTF8
+
+          "PROJECT_DIR=$projectDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "APP_VERSION=$($pkg.version)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "PRODUCT_NAME=$($pkg.productName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RELEASE_TAG=cr-restaurants-data-v$($pkg.version)-2026-12-05" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          Write-Host "Project directory: $projectDir"
+          Write-Host "Product: $($pkg.productName)"
+          Write-Host "Version: $($pkg.version)"
+          Write-Host "Electron manifest: $($manifest.FullName)"
+
+      - name: Install project dependencies
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+          if (Test-Path "package-lock.json") {
+            npm ci --no-audit --no-fund
+          } else {
+            npm install --no-audit --no-fund
+          }
+          if ($LASTEXITCODE -ne 0) { throw "npm dependency installation failed." }
+
+          if (-not (Test-Path "node_modules/electron-builder/out/cli/cli.js")) {
+            npm install --save-dev --no-audit --no-fund electron-builder@24.13.3
+          }
+          if (-not (Test-Path "node_modules/electron/dist")) {
+            npm install --save-dev --no-audit --no-fund electron@31.7.7
+          }
+
+      - name: Build Setup and Portable EXE
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+          npx electron-builder --win nsis portable --x64
+          if ($LASTEXITCODE -ne 0) { throw "electron-builder failed." }
+
+      - name: Verify EXE outputs
+        shell: pwsh
+        run: |
+          $exeFiles = Get-ChildItem -LiteralPath (Join-Path $env:PROJECT_DIR "dist") -Filter "*.exe" -File -Recurse
+          $exeFiles | ForEach-Object { Write-Host "$($_.Name) — $([math]::Round($_.Length / 1MB, 2)) MB" }
+          if ($exeFiles.Count -lt 2) {
+            throw "Expected both Setup and Portable EXE files, but found $($exeFiles.Count)."
+          }
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: ${{ env.PRODUCT_NAME }} ${{ env.APP_VERSION }} — Windows EXE
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: ${{ env.PROJECT_DIR }}/dist/*.exe
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
