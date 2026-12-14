@@ -75,7 +75,7 @@ jobs:
           }
 
           $pkg = Get-Content -LiteralPath (Join-Path $projectDir "package.json") -Raw | ConvertFrom-Json
-          $pkg.productName = "CR Live Captains"
+          if (-not $pkg.build.PSObject.Properties["productName"]) {`n  $pkg.build | Add-Member -NotePropertyName productName -NotePropertyValue "CR Live Captains" -Force`n} else {`n  $pkg.build.productName = "CR Live Captains"`n}
           if (-not $pkg.version) { $pkg.version = "1.0.0" }
 
           if (-not $pkg.PSObject.Properties["build"] -or $null -eq $pkg.build) {
