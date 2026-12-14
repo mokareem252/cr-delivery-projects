@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "cr-live-captains/source.zip.b64"
+      - "cr-live-captains/parts/**"
       - ".github/workflows/build-cr-live-captains.yml"
   workflow_dispatch:
 
@@ -23,28 +23,61 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Restore Electron project from uploaded ZIP
+      - name: Reassemble and validate source ZIP
         shell: pwsh
         run: |
-          $sourceFile = Join-Path $env:GITHUB_WORKSPACE "cr-live-captains/source.zip.b64"
-          if (-not (Test-Path $sourceFile)) { throw "The uploaded source archive was not found." }
+          $partPaths = @(
+            "cr-live-captains/parts/part-01.b64",
+            "cr-live-captains/parts/part-02.b64",
+            "cr-live-captains/parts/part-03.b64",
+            "cr-live-captains/parts/part-04.b64",
+            "cr-live-captains/parts/part-05.b64",
+            "cr-live-captains/parts/part-06.b64",
+            "cr-live-captains/parts/part-07.b64",
+            "cr-live-captains/parts/part-08-1.b64",
+            "cr-live-captains/parts/part-08-2.b64",
+            "cr-live-captains/parts/part-08-3.b64",
+            "cr-live-captains/parts/part-08-5.b64",
+            "cr-live-captains/parts/part-08-6.b64",
+            "cr-live-captains/parts/part-08-7.b64",
+            "cr-live-captains/parts/part-08-8.b64"
+          )
 
-          $encoded = (Get-Content -LiteralPath $sourceFile -Raw).Trim()
+          $encoded = ""
+          foreach ($part in $partPaths) {
+            $partFile = Join-Path $env:GITHUB_WORKSPACE $part
+            if (-not (Test-Path $partFile)) { throw "Missing source archive segment: $part" }
+            $encoded += (Get-Content -LiteralPath $partFile -Raw).Trim()
+          }
+
+          if ($encoded.Length -ne 15720) {
+            throw "Source archive base64 length mismatch. Expected 15720, got $($encoded.Length)."
+          }
+
           $bytes = [Convert]::FromBase64String($encoded)
           $zipPath = Join-Path $env:RUNNER_TEMP "cr-live-captains-source.zip"
           [IO.File]::WriteAllBytes($zipPath, $bytes)
+
+          $sha256 = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sha256 -ne "2c469568ad22a169101454b5ba5a7e1d2cf801df73bbc9aa95f2fdb4a0eb1394") {
+            throw "Source ZIP SHA256 verification failed: $sha256"
+          }
 
           $projectDir = Join-Path $env:RUNNER_TEMP "cr-live-captains"
           if (Test-Path $projectDir) { Remove-Item $projectDir -Recurse -Force }
           New-Item -ItemType Directory -Path $projectDir | Out-Null
           Expand-Archive -LiteralPath $zipPath -DestinationPath $projectDir -Force
 
-          $manifestPath = Join-Path $projectDir "package.json"
-          if (-not (Test-Path $manifestPath)) { throw "package.json is missing from the uploaded project." }
+          foreach ($required in @("index.html","main.js","preload.js","package.json")) {
+            if (-not (Test-Path (Join-Path $projectDir $required))) {
+              throw "Required project file is missing: $required"
+            }
+          }
 
-          $pkg = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+          $pkg = Get-Content -LiteralPath (Join-Path $projectDir "package.json") -Raw | ConvertFrom-Json
           $pkg.productName = "CR Live Captains"
           if (-not $pkg.version) { $pkg.version = "1.0.0" }
+
           if (-not $pkg.PSObject.Properties["build"] -or $null -eq $pkg.build) {
             $pkg | Add-Member -NotePropertyName build -NotePropertyValue ([pscustomobject]@{}) -Force
           }
@@ -53,6 +86,7 @@ jobs:
             $pkg.build | Add-Member -NotePropertyName win -NotePropertyValue ([pscustomobject]@{}) -Force
           }
           $pkg.build.win | Add-Member -NotePropertyName target -NotePropertyValue @("nsis","portable") -Force
+
           if (-not $pkg.build.PSObject.Properties["nsis"] -or $null -eq $pkg.build.nsis) {
             $pkg.build | Add-Member -NotePropertyName nsis -NotePropertyValue ([pscustomobject]@{}) -Force
           }
@@ -61,12 +95,14 @@ jobs:
           $pkg.build.nsis | Add-Member -NotePropertyName runAfterFinish -NotePropertyValue $true -Force
           $pkg.build.nsis.PSObject.Properties.Remove("allowToChangeInstallationDirectory")
 
+          $manifestPath = Join-Path $projectDir "package.json"
           $pkg | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+
           "PROJECT_DIR=$projectDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "APP_VERSION=$($pkg.version)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "RELEASE_TAG=cr-live-captains-v$($pkg.version)-2026-12-14" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-          Write-Host "Project restored: $projectDir"
+          Write-Host "Source ZIP verified: $sha256"
           Write-Host "Product: $($pkg.productName)"
           Write-Host "Version: $($pkg.version)"
           Get-ChildItem -LiteralPath $projectDir -File | Select-Object Name,Length
