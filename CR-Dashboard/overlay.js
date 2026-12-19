@@ -61,7 +61,7 @@
   }
 
   function isInsideOurUI(el) {
-    return !!(el && (el.closest('#crShell') || el.closest('#crOfflineOverlay') || el.closest('#crNativeBackBar') || el.closest('#crModalOverlay')));
+    return !!(el && (el.closest('#crShell') || el.closest('#crOfflineOverlay') || el.closest('#crNativeBackBar') || el.closest('#crModalOverlay') || el.closest('#crDetailOverlay') || el.closest('#crToast')));
   }
 
   function normalizeAr(s) {
@@ -203,13 +203,166 @@
   function clickNativeBtn(el) {
     if (!el || !el.isConnected) return;
     try {
-      el.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, view: window }));
-      el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
-      el.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, view: window }));
-      el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+      if (typeof el.focus === 'function') el.focus({ preventScroll: true });
       el.click();
     } catch {
       try { el.click(); } catch {}
+    }
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    let t = document.getElementById('crToast');
+    if (!t) {
+      t = document.createElement('div');
+      t.id = 'crToast';
+      document.body.appendChild(t);
+    }
+    t.textContent = msg;
+    t.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+  }
+
+  function ensureDetailOverlay() {
+    let ov = document.getElementById('crDetailOverlay');
+    if (ov) return ov;
+    ov = document.createElement('div');
+    ov.id = 'crDetailOverlay';
+    ov.innerHTML = `<div class="cr-dtl" id="crDetailBox"></div>`;
+    ov.addEventListener('click', (e) => { if (e.target === ov) ov.classList.remove('open'); });
+    document.body.appendChild(ov);
+    return ov;
+  }
+
+  function txt(el) {
+    return (el?.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+
+  async function openOrderDetailsModal(href, orderIdLabel) {
+    const ov = ensureDetailOverlay();
+    const box = document.getElementById('crDetailBox');
+    ov.classList.add('open');
+    box.innerHTML = `
+      <div class="cr-mdl-head">
+        <h3 class="cr-mdl-title" dir="ltr">${orderIdLabel ? '#' + orderIdLabel : 'تفاصيل الطلب'}</h3>
+        <button class="cr-mdl-close" id="crDtlClose" aria-label="إغلاق">×</button>
+      </div>
+      <div class="cr-mdl-body"><p class="cr-mdl-text">جاري تحميل تفاصيل الطلب...</p></div>`;
+    box.querySelector('#crDtlClose').addEventListener('click', () => ov.classList.remove('open'));
+
+    try {
+      const html = await (await fetch(href, { credentials: 'include' })).text();
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const main = doc.querySelector('main') || doc.body;
+      const headerTitle = txt(main.querySelector('h1')) || (orderIdLabel ? '#' + orderIdLabel : 'تفاصيل الطلب');
+      const statusPill = txt(main.querySelector('h1 + p span span, h1 + p'));
+
+      const sectionsHtml = [];
+
+      // Helper: find section box by h2 title
+      const findSecBox = (name) => {
+        const h2 = Array.from(main.querySelectorAll('h2, h3')).find(h => txt(h).includes(name));
+        if (!h2) return null;
+        return h2.parentElement?.nextElementSibling || h2.closest('section, div[class*="rounded"]');
+      };
+
+      // 1) الأصناف
+      const itemsBox = findSecBox('الأصناف');
+      if (itemsBox) {
+        const rows = [];
+        itemsBox.querySelectorAll(':scope > div').forEach(row => {
+          const left = txt(row.querySelector('p'));
+          const bdis = Array.from(row.querySelectorAll(':scope > bdi'));
+          const price = bdis.length ? txt(bdis[bdis.length - 1]) : '';
+          if (left) rows.push(`<div class="cr-dtl-kv"><span class="cr-dtl-v">${left}</span>${price ? `<span class="cr-dtl-k" dir="ltr">${price}</span>` : ''}</div>`);
+        });
+        if (rows.length) {
+          sectionsHtml.push(`<div class="cr-dtl-sec"><h4>الأصناف</h4>${rows.join('')}</div>`);
+        }
+      }
+
+      // 2) حساب المكان
+      const billBox = findSecBox('حساب المكان');
+      if (billBox) {
+        const parts = [];
+        Array.from(billBox.children).forEach(ch => {
+          if (ch.getAttribute('role') === 'separator') return;
+          if (ch.getAttribute('role') === 'status') {
+            parts.push(`<div class="cr-dtl-status">${txt(ch)}</div>`);
+            return;
+          }
+          if (ch.tagName === 'P') {
+            const pt = txt(ch);
+            if (pt) parts.push(`<p class="cr-mdl-helper">${pt}</p>`);
+            return;
+          }
+          const kids = Array.from(ch.children);
+          if (kids.length >= 2) {
+            parts.push(`<div class="cr-dtl-kv"><span class="cr-dtl-k">${txt(kids[0])}</span><span class="cr-dtl-v" dir="ltr">${txt(kids[1])}</span></div>`);
+          }
+        });
+        if (parts.length) {
+          sectionsHtml.push(`<div class="cr-dtl-sec"><h4>حساب المكان</h4>${parts.join('')}</div>`);
+        }
+      }
+
+      // 3) الكابتن (if assigned)
+      const capBox = findSecBox('الكابتن');
+      if (capBox) {
+        const name = txt(capBox.querySelector('p'));
+        const phoneA = capBox.querySelector('a[href^="tel:"]');
+        const mapA = capBox.querySelector('a[href*="maps"]');
+        const rest = Array.from(capBox.querySelectorAll('p')).slice(1, 5).map(p => txt(p)).filter(Boolean);
+        sectionsHtml.push(`
+          <div class="cr-dtl-sec">
+            <h4>الكابتن</h4>
+            ${name ? `<div class="cr-dtl-v">${name}</div>` : ''}
+            ${phoneA ? `<a class="cr-dtl-link" href="${phoneA.getAttribute('href')}" dir="ltr">${txt(phoneA)}</a>` : ''}
+            ${rest.map(r => `<div class="cr-dtl-row">${r}</div>`).join('')}
+            ${mapA ? `<a class="cr-dtl-link" href="${mapA.getAttribute('href')}" target="_blank" rel="noopener">${txt(mapA) || 'موقع الكابتن على الخريطة'}</a>` : ''}
+          </div>`);
+      }
+
+      // 4) العميل
+      const custBox = findSecBox('العميل');
+      if (custBox) {
+        const name = txt(custBox.querySelector('p'));
+        const phoneA = custBox.querySelector('a[href^="tel:"]');
+        const mapA = custBox.querySelector('a[href*="maps"]');
+        const dlRows = [];
+        custBox.querySelectorAll('dl dt').forEach(dt => {
+          const dd = dt.nextElementSibling;
+          if (dd) dlRows.push(`<div class="cr-dtl-kv"><span class="cr-dtl-k">${txt(dt)}</span><span class="cr-dtl-v">${txt(dd)}</span></div>`);
+        });
+        sectionsHtml.push(`
+          <div class="cr-dtl-sec">
+            <h4>العميل</h4>
+            ${name ? `<div class="cr-dtl-v">${name}</div>` : ''}
+            ${phoneA ? `<a class="cr-dtl-link" href="${phoneA.getAttribute('href')}" dir="ltr">${txt(phoneA)}</a>` : ''}
+            ${dlRows.join('')}
+            ${mapA ? `<a class="cr-dtl-link" href="${mapA.getAttribute('href')}" target="_blank" rel="noopener">${txt(mapA) || 'افتح الموقع على الخريطة'}</a>` : ''}
+          </div>`);
+      }
+
+      box.innerHTML = `
+        <div class="cr-mdl-head">
+          <div>
+            <h3 class="cr-mdl-title">${headerTitle}</h3>
+            ${statusPill ? `<p class="cr-mdl-sub">${statusPill}</p>` : ''}
+          </div>
+          <button class="cr-mdl-close" id="crDtlClose" aria-label="إغلاق">×</button>
+        </div>
+        <div class="cr-mdl-body">
+          ${sectionsHtml.length ? `<div class="cr-dtl-grid">${sectionsHtml.join('')}</div>` : `<p class="cr-mdl-text">تعذر استخراج تفاصيل الطلب تلقائياً.</p>`}
+        </div>
+        <div class="cr-mdl-foot">
+          <button type="button" class="cr-mdl-btn ghost" id="crDtlDone">إغلاق</button>
+        </div>`;
+      box.querySelector('#crDtlClose').addEventListener('click', () => ov.classList.remove('open'));
+      box.querySelector('#crDtlDone').addEventListener('click', () => ov.classList.remove('open'));
+    } catch {
+      box.querySelector('.cr-mdl-body').innerHTML = `<p class="cr-mdl-text">حدث خطأ أثناء تحميل التفاصيل. تأكد من الاتصال بالإنترنت.</p>`;
     }
   }
 
@@ -240,26 +393,64 @@
       return;
     }
 
-    // Keep user inside CR Dash board — mirror the Radix dialog seamlessly in our dark theme!
     ov.classList.add('open');
-    const activeField = document.activeElement && document.activeElement.closest && document.activeElement.closest('#crModalOverlay') && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA');
+    const activeField = document.activeElement && document.activeElement.closest && document.activeElement.closest('#crModalOverlay') && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA' || document.activeElement.tagName === 'SELECT');
     if (activeField) return;
 
-    const title = (modal.querySelector('h1, h2, h3')?.textContent || 'تأكيد الإجراء').trim();
+    const title = txt(modal.querySelector('h1, h2, h3')) || 'تأكيد الإجراء';
+    const descId = modal.getAttribute('aria-describedby');
+    const subtitle = descId ? txt(modal.querySelector('#' + CSS.escape(descId))) : '';
     const closeBtn = modal.querySelector('button[aria-label="إغلاق"], button[aria-label*="close" i]');
     const chipBtns = Array.from(modal.querySelectorAll('button[aria-pressed]'));
-    const statusTexts = Array.from(modal.querySelectorAll('[role="status"]')).map(el => (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
-    const infoPs = Array.from(modal.querySelectorAll('p')).filter(p => !p.closest('[role="status"]') && !p.closest('button')).map(p => (p.innerText || p.textContent || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
-    const fields = Array.from(modal.querySelectorAll('input:not([type="hidden"]), textarea')).filter(el => !el.closest('[role="status"]'));
+    const statusTexts = Array.from(modal.querySelectorAll('[role="status"]')).map(el => txt(el)).filter(Boolean);
+    const fields = Array.from(modal.querySelectorAll('input:not([type="hidden"]), textarea, select')).filter(el => !el.closest('[role="status"]'));
     const allBtns = Array.from(modal.querySelectorAll('button')).filter(b => b !== closeBtn && !b.hasAttribute('aria-pressed'));
     const footerBtns = allBtns.filter(b => getBtnLabel(b).length > 0);
 
+    // Pair every field with its exact label & aria-describedby helper text
+    const helperIds = new Set();
+    if (descId) helperIds.add(descId);
+    const fieldMeta = fields.map(f => {
+      const fid = f.getAttribute('id') || '';
+      const lblEl = fid ? modal.querySelector(`label[for="${CSS.escape(fid)}"]`) : null;
+      const label = txt(lblEl) || f.getAttribute('aria-label') || f.getAttribute('placeholder') || '';
+      const hd = f.getAttribute('aria-describedby');
+      let helper = '';
+      if (hd) {
+        helperIds.add(hd);
+        helper = txt(modal.querySelector('#' + CSS.escape(hd)));
+      }
+      const isMinutes = label.includes('مدة') || label.includes('وقت') || f.getAttribute('type') === 'number';
+      const unit = isMinutes && txt(f.parentElement).includes('دقيقة') ? 'دقيقة' : '';
+      return {
+        tag: f.tagName,
+        type: f.getAttribute('type') || 'text',
+        placeholder: f.getAttribute('placeholder') || '',
+        min: f.getAttribute('min') || '',
+        max: f.getAttribute('max') || '',
+        maxlength: f.getAttribute('maxlength') || '',
+        value: f.value || '',
+        label,
+        helper,
+        unit,
+        options: f.tagName === 'SELECT' ? Array.from(f.options).map(o => ({ val: o.value, text: o.text, sel: o.selected })) : []
+      };
+    });
+
+    // Info paragraphs NOT already used as modal subtitle, status banner, or field helper
+    const infoPs = Array.from(modal.querySelectorAll('p')).filter(p => {
+      if (p.closest('[role="status"]') || p.closest('button')) return false;
+      const pid = p.getAttribute('id') || '';
+      if (pid && helperIds.has(pid)) return false;
+      return txt(p).length > 0;
+    }).map(p => txt(p));
+
     const sig = JSON.stringify({
-      title,
+      title, subtitle,
       chips: chipBtns.map(b => [getBtnLabel(b), b.getAttribute('aria-pressed'), b.disabled]),
       infoPs,
       statusTexts,
-      fields: fields.map(f => [f.tagName, f.getAttribute('placeholder'), f.value]),
+      fields: fieldMeta.map(m => [m.label, m.value, m.tag]),
       footer: footerBtns.map(b => [getBtnLabel(b), b.disabled])
     });
     if (sig === lastModalSig) return;
@@ -275,7 +466,10 @@
     const box = document.getElementById('crModalBox');
     box.innerHTML = `
       <div class="cr-mdl-head">
-        <h3 class="cr-mdl-title">${title}</h3>
+        <div>
+          <h3 class="cr-mdl-title">${title}</h3>
+          ${subtitle ? `<p class="cr-mdl-sub">${subtitle}</p>` : ''}
+        </div>
         ${closeBtn ? `<button class="cr-mdl-close" data-mdl-btn="close" aria-label="إغلاق">×</button>` : ''}
       </div>
       <div class="cr-mdl-body">
@@ -286,15 +480,21 @@
               return `<button type="button" class="cr-mdl-chip${pressed ? ' active' : ''}" data-mdl-btn="chip_${i}"${b.disabled ? ' disabled' : ''}>${getBtnLabel(b)}</button>`;
             }).join('')}
           </div>` : ''}
-        ${infoPs.map(t => `<p class="cr-mdl-text">${t}</p>`).join('')}
-        ${fields.map((f, i) => {
-          const ph = (f.getAttribute('placeholder') || '').replace(/"/g, '&quot;');
-          const val = (f.value || '').replace(/"/g, '&quot;');
-          if (f.tagName === 'TEXTAREA') {
-            return `<textarea class="cr-mdl-textarea" placeholder="${ph}" data-mdl-field="field_${i}">${f.value || ''}</textarea>`;
+        ${fieldMeta.map((m, i) => {
+          const ph = m.placeholder.replace(/"/g, '&quot;');
+          const val = m.value.replace(/"/g, '&quot;');
+          const extraAttrs = `${m.min ? ` min="${m.min}"` : ''}${m.max ? ` max="${m.max}"` : ''}${m.maxlength ? ` maxlength="${m.maxlength}"` : ''}`;
+          let control = '';
+          if (m.tag === 'TEXTAREA') {
+            control = `<textarea class="cr-mdl-textarea" placeholder="${ph}"${extraAttrs} data-mdl-field="field_${i}">${m.value}</textarea>`;
+          } else if (m.tag === 'SELECT') {
+            control = `<select class="cr-mdl-input" data-mdl-field="field_${i}">${m.options.map(o => `<option value="${o.val.replace(/"/g, '&quot;')}"${o.sel ? ' selected' : ''}>${o.text}</option>`).join('')}</select>`;
+          } else {
+            control = `<div class="cr-mdl-input-wrap"><input class="cr-mdl-input${m.unit ? ' has-unit' : ''}" type="${m.type}" placeholder="${ph}" value="${val}"${extraAttrs} data-mdl-field="field_${i}" />${m.unit ? `<span class="cr-mdl-unit">${m.unit}</span>` : ''}</div>`;
           }
-          return `<input class="cr-mdl-input" type="${f.getAttribute('type') || 'text'}" placeholder="${ph}" value="${val}" data-mdl-field="field_${i}" />`;
+          return `<div class="cr-mdl-field-group">${m.label ? `<label class="cr-mdl-label">${m.label}</label>` : ''}${control}${m.helper ? `<p class="cr-mdl-helper">${m.helper}</p>` : ''}</div>`;
         }).join('')}
+        ${infoPs.map(t => `<p class="cr-mdl-text">${t}</p>`).join('')}
         ${statusTexts.map(t => `<div class="cr-mdl-status">${t}</div>`).join('')}
       </div>
       ${footerBtns.length ? `
@@ -313,16 +513,23 @@
       btn.addEventListener('click', () => {
         const real = modalBtnMap.get(btn.dataset.mdlBtn);
         if (real) clickNativeBtn(real);
-        setTimeout(() => { lastModalSig = ''; tick(); }, 80);
-        setTimeout(() => { lastModalSig = ''; tick(); }, 350);
+        setTimeout(() => { lastModalSig = ''; tick(); }, 60);
+        setTimeout(() => { lastModalSig = ''; tick(); }, 220);
+        setTimeout(() => { lastModalSig = ''; tick(); }, 550);
       });
     });
 
     box.querySelectorAll('[data-mdl-field]').forEach(el => {
-      el.addEventListener('input', () => {
+      const evtName = el.tagName === 'SELECT' ? 'change' : 'input';
+      el.addEventListener(evtName, () => {
         const real = modalFieldMap.get(el.dataset.mdlField);
         if (real && real.isConnected) {
-          setNativeFieldValue(real, el.value);
+          if (real.tagName === 'SELECT') {
+            real.value = el.value;
+            real.dispatchEvent(new Event('change', { bubbles: true }));
+          } else {
+            setNativeFieldValue(real, el.value);
+          }
           setTimeout(() => {
             box.querySelectorAll('[data-mdl-btn^="foot_"]').forEach(bEl => {
               const rb = modalBtnMap.get(bEl.dataset.mdlBtn);
@@ -332,34 +539,6 @@
         }
       });
     });
-  }
-
-  function readBoardSnapshot() {
-    const res = {
-      counts: { new: 0, waiting: 0, confirmed: 0, preparing: 0, ready: 0 },
-      cards: { new: [], confirmed: [], preparing: [], ready: [] },
-      lastUpdateText: '',
-      sig: ''
-    };
-    for (const spec of COLUMN_SPECS) {
-      const found = findColumnElement(spec.match);
-      res.counts[spec.key] = readExactCount(found);
-      if (res.cards[spec.key]) res.cards[spec.key] = extractColumnCards(found, spec.key);
-    }
-    const updEl = Array.from(document.querySelectorAll('p, span, div')).find(el => !isInsideOurUI(el) && el.children.length === 0 && (el.textContent || '').includes('آخر تحديث'));
-    if (updEl) res.lastUpdateText = updEl.textContent.trim();
-    res.sig = JSON.stringify({
-      c: res.counts,
-      u: res.lastUpdateText,
-      ids: [
-        ...res.cards.new.map(x => 'n:' + x.id + ':' + x.btns.length + ':' + x.inputs.length + ':' + x.btns.map(b => b.disabled ? 1 : 0).join('')),
-        ...res.cards.confirmed.map(x => 'c:' + x.id + ':' + x.btns.length + ':' + x.inputs.length + ':' + x.btns.map(b => b.disabled ? 1 : 0).join('')),
-        ...res.cards.preparing.map(x => 'p:' + x.id + ':' + x.countdown + ':' + x.btns.length + ':' + x.inputs.length + ':' + x.btns.map(b => b.disabled ? 1 : 0).join('')),
-        ...res.cards.ready.map(x => 'r:' + x.id + ':' + x.btns.length + ':' + x.inputs.length + ':' + x.btns.map(b => b.disabled ? 1 : 0).join('')),
-        hasNativeModalOpen() ? 'm:1' : 'm:0'
-      ]
-    });
-    return res;
   }
 
   function isOrdersBoardRoute() {
@@ -672,26 +851,21 @@
           }
 
           if (real && real.isConnected && !real.disabled) {
-            try {
-              real.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, view: window }));
-              real.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
-              real.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, view: window }));
-              real.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
-              real.click();
-            } catch {
-              try { real.click(); } catch {}
-            }
-          } else if (targetHref) {
-            // Fallback: open the real order page so the cashier can always accept/reject it
-            userViewingNative = true;
-            location.href = targetHref;
+            clickNativeBtn(real);
+          } else if (real && real.disabled) {
+            showToast('اكتب رقم الطلب في نظامك أولاً لتفعيل هذا الزر');
+            return;
+          } else {
+            showToast('جاري تحديث الطلب... اضغط مرة أخرى');
+            setTimeout(tick, 150);
             return;
           }
 
-          // Re-check quickly so any opened confirmation/reject modal reveals immediately
-          setTimeout(tick, 120);
-          setTimeout(tick, 450);
-          setTimeout(tick, 1000);
+          // Re-check rapidly so any opened Radix dialog (Accept/Extend/Reject) mirrors instantly inside CR Dash board
+          setTimeout(tick, 60);
+          setTimeout(tick, 180);
+          setTimeout(tick, 400);
+          setTimeout(tick, 850);
         });
       });
       shell.querySelectorAll('[data-real-input]').forEach(inp => {
@@ -724,7 +898,10 @@
         });
       });
       shell.querySelectorAll('[data-open-href]').forEach(btn => {
-        btn.addEventListener('click', () => { userViewingNative = true; location.href = btn.dataset.openHref; });
+        btn.addEventListener('click', () => {
+          const cid = btn.closest('.cr-card')?.querySelector('.cr-card-id')?.textContent?.replace(/^#/, '') || '';
+          openOrderDetailsModal(btn.dataset.openHref, cid);
+        });
       });
     }
 
