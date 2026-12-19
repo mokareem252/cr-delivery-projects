@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "cr_dash_restaurants_exe_5.zip"
+      - "cr_dash_restaurants_exe_6.zip"
       - ".github/workflows/build-exe.yml"
   workflow_dispatch:
 
@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build:
-    name: Validate and build CR Dashboard
+    name: Replace exact files, validate, and build CR Dashboard
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -24,94 +24,120 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Extract new project files
+      - name: Extract archive and replace only the requested files
         shell: pwsh
         run: |
-          $archive = Join-Path $env:GITHUB_WORKSPACE "cr_dash_restaurants_exe_5.zip"
-          if (-not (Test-Path -LiteralPath $archive)) { throw "New CR Dashboard archive is missing." }
-          $extractDir = Join-Path $env:RUNNER_TEMP "cr-dashboard-source"
+          $archive = Join-Path $env:GITHUB_WORKSPACE "cr_dash_restaurants_exe_6.zip"
+          if (-not (Test-Path -LiteralPath $archive)) { throw "Latest archive cr_dash_restaurants_exe_6.zip is missing." }
+
+          $extractDir = Join-Path $env:RUNNER_TEMP "cr-dashboard-latest-source"
           New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
           Expand-Archive -LiteralPath $archive -DestinationPath $extractDir -Force
 
-          $manifest = Get-ChildItem -LiteralPath $extractDir -Filter "package.json" -File -Recurse |
-            Sort-Object { $_.FullName.Length } | Select-Object -First 1
-          if (-not $manifest) { throw "No package.json found in the uploaded archive." }
+          $mainCandidates = @(Get-ChildItem -LiteralPath $extractDir -Filter "main.js" -File -Recurse)
+          if ($mainCandidates.Count -eq 0) { throw "main.js was not found inside the latest archive." }
+          $sourceDir = ($mainCandidates | Sort-Object { $_.FullName.Length } | Select-Object -First 1).DirectoryName
 
-          $sourceDir = $manifest.DirectoryName
           $projectDir = Join-Path $env:GITHUB_WORKSPACE "CR-Dashboard"
-          New-Item -ItemType Directory -Path $projectDir -Force | Out-Null
-          Get-ChildItem -LiteralPath $sourceDir -Force | ForEach-Object {
-            Copy-Item -LiteralPath $_.FullName -Destination $projectDir -Recurse -Force
+          if (-not (Test-Path -LiteralPath $projectDir -PathType Container)) { throw "CR-Dashboard project folder is missing." }
+
+          foreach ($file in @("main.js", "overlay.js", "overlay.css")) {
+            $sourceFile = Join-Path $sourceDir $file
+            if (-not (Test-Path -LiteralPath $sourceFile -PathType Leaf)) {
+              throw "$file is missing beside main.js in the latest archive."
+            }
+            Copy-Item -LiteralPath $sourceFile -Destination (Join-Path $projectDir $file) -Force
+            $sourceHash = (Get-FileHash -LiteralPath $sourceFile -Algorithm SHA256).Hash
+            $targetHash = (Get-FileHash -LiteralPath (Join-Path $projectDir $file) -Algorithm SHA256).Hash
+            if ($sourceHash -ne $targetHash) { throw "$file did not copy byte-for-byte." }
+            Write-Host "$file copied byte-for-byte. SHA256: $targetHash"
           }
 
           "PROJECT_DIR=$projectDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Source project copied from: $sourceDir"
-          Get-ChildItem -LiteralPath $projectDir -Force | Select-Object Name,Length,Mode | Format-Table -AutoSize
+          Write-Host "Only main.js, overlay.js and overlay.css were replaced. No other project source or design files were touched."
 
-      - name: Validate main process settings and required files
+      - name: Validate requested behavior and preserved performance settings
         shell: pwsh
         run: |
           Set-Location $env:PROJECT_DIR
-
-          $requiredFiles = @("main.js", "preload.js", "overlay.js", "overlay.css", "icon.png", "tray-icon.png", "package.json")
-          foreach ($file in $requiredFiles) {
-            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Required project file is missing from the project folder: $file" }
-          }
-
           $main = Get-Content -LiteralPath "main.js" -Raw
-          $requiredMainStrings = @(
-            "https://dashboard.cr7-delivery.com/orders",
-            "persist:cr_dash",
-            "backgroundThrottling: false",
-            "--max-old-space-size=256",
-            "--hidden",
-            "setLoginItemSettings"
-          )
-          foreach ($value in $requiredMainStrings) {
-            if (-not $main.Contains($value)) { throw "main.js is missing a required existing setting: $value" }
+          $overlay = Get-Content -LiteralPath "overlay.js" -Raw
+
+          if (-not $main.Contains("https://dashboard.cr7-delivery.com/orders")) {
+            throw "main.js does not contain the exact required dashboard start URL."
           }
           if ($main.Contains("admin.cr7-delivery.com")) {
-            throw "main.js still contains the old admin.cr7-delivery.com address."
+            throw "main.js contains the old admin.cr7-delivery.com URL."
           }
-          Write-Host "Verified dashboard URL, persistent session partition, backgroundThrottling, memory flag, hidden flag and Startup setting."
-          Write-Host "main.js is not being rewritten by this workflow."
-
-      - name: Configure Electron Builder without changing app logic
-        shell: pwsh
-        run: |
-          Set-Location $env:PROJECT_DIR
-          $manifestPath = Join-Path $env:PROJECT_DIR "package.json"
-          $pkg = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-
-          if (-not $pkg.build) {
-            $pkg | Add-Member -NotePropertyName build -NotePropertyValue ([pscustomobject]@{}) -Force
-          }
-          if (-not $pkg.build.win) {
-            $pkg.build | Add-Member -NotePropertyName win -NotePropertyValue ([pscustomobject]@{}) -Force
+          if ($main -match 'setAlwaysOnTop\s*\(\s*true\s*\)') {
+            throw "Forbidden setAlwaysOnTop(true) call found."
           }
 
-          $existing = @()
-          if ($pkg.build.files) {
-            if ($pkg.build.files -is [string]) { $existing = @([string]$pkg.build.files) }
-            else { $existing = @($pkg.build.files | ForEach-Object { [string]$_ }) }
-          } else {
-            # Preserve all existing application files when the manifest relies on electron-builder defaults.
-            $existing = @("**/*")
+          $alertStart = $main.IndexOf("cr-dash:urgent-alert")
+          $alertEnd = if ($alertStart -ge 0) { $main.IndexOf("cr-dash:clear-alert", $alertStart) } else { -1 }
+          if ($alertStart -lt 0 -or $alertEnd -le $alertStart) {
+            throw "Could not isolate the new-order alert handler."
           }
-          $required = @("main.js", "preload.js", "overlay.js", "overlay.css", "icon.png", "tray-icon.png", "icon.ico")
-          $files = [System.Collections.Generic.List[string]]::new()
-          foreach ($item in $existing) { if ($item -and -not $files.Contains($item)) { [void]$files.Add($item) } }
-          foreach ($item in $required) { if (-not $files.Contains($item)) { [void]$files.Add($item) } }
+          $alertHandler = $main.Substring($alertStart, $alertEnd - $alertStart)
+          if ($alertHandler -match 'mainWindow\s*\.\s*(show|focus|restore)\s*\(') {
+            throw "New-order handler directly shows/focuses/restores the app window."
+          }
+          if ($alertHandler -match 'focusMainWindow\s*\(') {
+            $clickIndex = $alertHandler.IndexOf("on('click'")
+            if ($clickIndex -lt 0) { $clickIndex = $alertHandler.IndexOf('on("click"') }
+            $focusIndex = $alertHandler.IndexOf("focusMainWindow(")
+            if ($clickIndex -lt 0 -or $focusIndex -lt $clickIndex) {
+              throw "Window focus is not exclusively tied to the clickable Windows notification."
+            }
+          }
+          if ($alertHandler -notmatch '(?i)\.on\(\s*[''"]click[''"]') {
+            throw "New-order Windows notification is missing its click handler."
+          }
+          if ($alertHandler -notmatch '(?i)\.show\s*\(') {
+            throw "New-order Windows notification is not shown."
+          }
 
-          $pkg.build | Add-Member -NotePropertyName files -NotePropertyValue @($files.ToArray()) -Force
-          $pkg.build.win | Add-Member -NotePropertyName target -NotePropertyValue @(@{ target = "nsis"; arch = @("x64") }) -Force
-          $pkg.build.win | Add-Member -NotePropertyName icon -NotePropertyValue "icon.ico" -Force
+          $requiredSettings = @(
+            "disable-features",
+            "CalculateNativeWinOcclusion",
+            "--max-old-space-size=256",
+            "spellcheck: false",
+            "backgroundThrottling: false",
+            "--hidden",
+            "setLoginItemSettings",
+            "new Tray",
+            "preventDefault"
+          )
+          foreach ($setting in $requiredSettings) {
+            if (-not $main.Contains($setting)) { throw "Required main.js setting is missing: $setting" }
+          }
+          if ($main -notmatch 'mainWindow\s*\.\s*on\(\s*[''"]close[''"]') {
+            throw "System Tray close-to-background handler is missing."
+          }
+          if ($overlay -notmatch '6000' -or $overlay -notmatch 'setInterval|setTimeout') {
+            throw "overlay.js does not show a 6-second repeating alert timer."
+          }
 
-          $pkg | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $manifestPath -Encoding utf8
-          Write-Host "build.files:"
-          $pkg.build.files | ForEach-Object { Write-Host " - $_" }
-          Write-Host "build.win:"
-          $pkg.build.win | ConvertTo-Json -Depth 20
+          foreach ($file in @("preload.js", "icon.png", "tray-icon.png", "icon.ico", "package.json", "package-lock.json")) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Required existing project file is missing: $file" }
+          }
+
+          $pkg = Get-Content -LiteralPath "package.json" -Raw | ConvertFrom-Json
+          if (-not $pkg.build.files) { throw "package.json build.files is missing." }
+          $fileList = @($pkg.build.files | ForEach-Object { [string]$_ }) -join "|"
+          if ($fileList -notmatch 'icon\.png|\*\*/\*') { throw "icon.png is not included in build.files." }
+          if (-not (Test-Path -LiteralPath $pkg.build.win.icon -PathType Leaf)) {
+            throw "Configured Windows build icon is missing: $($pkg.build.win.icon)"
+          }
+          $targets = @($pkg.build.win.target | ForEach-Object { $_ })
+          $nsisX64 = $false
+          foreach ($target in $targets) {
+            if ($target.target -eq "nsis" -and @($target.arch) -contains "x64") { $nsisX64 = $true }
+          }
+          if (-not $nsisX64) { throw "package.json must target NSIS x64." }
+
+          Write-Host "All requested behavior, notification, performance, tray, startup and icon settings are present."
+          Write-Host "The new-order handler does not force the app window to the foreground."
 
       - name: Check JavaScript syntax before building
         shell: pwsh
@@ -123,9 +149,26 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "node --check failed for preload.js" }
           node --check overlay.js
           if ($LASTEXITCODE -ne 0) { throw "node --check failed for overlay.js" }
-          Write-Host "All three JavaScript syntax checks passed."
+          Write-Host "node --check passed for main.js, preload.js and overlay.js."
 
-      - name: Install dependencies
+      - name: Commit and push the three replaced source files
+        shell: pwsh
+        run: |
+          Set-Location $env:GITHUB_WORKSPACE
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- CR-Dashboard/main.js CR-Dashboard/overlay.js CR-Dashboard/overlay.css
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "The three source files already match the latest archive; no source commit was needed."
+          } else {
+            git commit -m "Update CR Dashboard main and overlay files from latest archive"
+            if ($LASTEXITCODE -ne 0) { throw "Could not commit the three updated source files." }
+            git push origin HEAD:main
+            if ($LASTEXITCODE -ne 0) { throw "Could not push the source update to main." }
+          }
+
+      - name: Install project dependencies
         shell: pwsh
         run: |
           Set-Location $env:PROJECT_DIR
@@ -134,92 +177,26 @@ jobs:
           } else {
             npm install --no-audit --no-fund
           }
-          if ($LASTEXITCODE -ne 0) { throw "Project dependency installation failed." }
+          if ($LASTEXITCODE -ne 0) { throw "npm dependency installation failed." }
 
-          npm install --no-save --no-package-lock --no-audit --no-fund sharp
-          if ($LASTEXITCODE -ne 0) { throw "Could not install the temporary PNG resize tool." }
-
-      - name: Convert icon.png to 256x256 icon.ico
-        shell: pwsh
-        run: |
-          Set-Location $env:PROJECT_DIR
-          @'
-          const fs = require("node:fs");
-          const sharp = require("sharp");
-
-          (async () => {
-            const png = await sharp("icon.png")
-              .resize(256, 256, {
-                fit: "contain",
-                background: { r: 0, g: 0, b: 0, alpha: 0 }
-              })
-              .png()
-              .toBuffer();
-
-            // ICO header + one 256x256 32-bit PNG image (supported by modern Windows).
-            const header = Buffer.alloc(22);
-            header.writeUInt16LE(0, 0);       // reserved
-            header.writeUInt16LE(1, 2);       // icon resource
-            header.writeUInt16LE(1, 4);       // one image
-            header[6] = 0;                    // 256 px width
-            header[7] = 0;                    // 256 px height
-            header[8] = 0;                    // palette
-            header[9] = 0;                    // reserved
-            header.writeUInt16LE(1, 10);      // color planes
-            header.writeUInt16LE(32, 12);     // bits per pixel
-            header.writeUInt32LE(png.length, 14);
-            header.writeUInt32LE(22, 18);     // image data offset
-
-            fs.writeFileSync("icon.ico", Buffer.concat([header, png]));
-            console.log("Created 256x256 Windows ICO from icon.png.");
-          })().catch(error => {
-            console.error(error);
-            process.exit(1);
-          });
-          '@ | Set-Content -LiteralPath (Join-Path $env:PROJECT_DIR ".__make-icon.cjs") -Encoding utf8
-          node (Join-Path $env:PROJECT_DIR ".__make-icon.cjs")
-          if ($LASTEXITCODE -ne 0) { throw "Could not convert icon.png to icon.ico." }
-          Remove-Item -LiteralPath (Join-Path $env:PROJECT_DIR ".__make-icon.cjs") -Force
-          if (-not (Test-Path -LiteralPath "icon.ico")) { throw "icon.ico was not created." }
-
-      - name: Build NSIS x64 Setup EXE
+      - name: Build Windows NSIS EXE
         shell: pwsh
         run: |
           Set-Location $env:PROJECT_DIR
           npx electron-builder --win nsis --publish never
           if ($LASTEXITCODE -ne 0) { throw "electron-builder failed." }
 
-      - name: Verify EXE output
+      - name: Verify Setup EXE
         shell: pwsh
         run: |
           $exeFiles = @(Get-ChildItem -LiteralPath (Join-Path $env:PROJECT_DIR "dist") -Filter "*.exe" -File -Recurse)
           $exeFiles | ForEach-Object { Write-Host "$($_.Name) — $([math]::Round($_.Length / 1MB, 2)) MB" }
-          if ($exeFiles.Count -lt 1) { throw "No Setup EXE file was produced." }
+          if ($exeFiles.Count -lt 1) { throw "No Windows NSIS EXE was produced." }
 
-      - name: Upload dist EXE as downloadable artifact
+      - name: Upload Windows EXE as GitHub Actions Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CR-Dashboard-Windows-Setup
+          name: CR-Dashboard-Updated-Setup
           path: CR-Dashboard/dist/*.exe
           if-no-files-found: error
           retention-days: 30
-
-      - name: Save updated project files in repository
-        shell: pwsh
-        run: |
-          Set-Location $env:GITHUB_WORKSPACE
-          Remove-Item -LiteralPath (Join-Path $env:PROJECT_DIR "node_modules") -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item -LiteralPath (Join-Path $env:PROJECT_DIR "dist") -Recurse -Force -ErrorAction SilentlyContinue
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- CR-Dashboard
-          git diff --cached --quiet
-          if ($LASTEXITCODE -eq 0) {
-            Write-Host "CR-Dashboard source files are already up to date."
-          } else {
-            git commit -m "Update CR Dashboard project and Windows build configuration"
-            if ($LASTEXITCODE -ne 0) { throw "Could not commit the updated CR Dashboard project." }
-            git push origin HEAD:main
-            if ($LASTEXITCODE -ne 0) { throw "Could not push the updated CR Dashboard project." }
-          }
