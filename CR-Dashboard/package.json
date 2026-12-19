@@ -1,0 +1,49 @@
+{
+  "name": "cr-dash-restaurants",
+  "version": "1.0.0",
+  "description": "CR Delivery — داش المطاعم الذكية (تنبيهات إجبارية + لايف ريفريش + Always-on-Top)",
+  "main": "main.js",
+  "author": "medo_kareem",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "electron": "^31.0.0",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "com.crdelivery.dashrestaurants",
+    "productName": "CR Dash Restaurants",
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "nsis"
+        }
+      ],
+      "icon": "icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "files": [
+      "**/*",
+      "main.js",
+      "preload.js",
+      "overlay.js",
+      "overlay.css",
+      "icon.png",
+      "tray-icon.png",
+      "icon.ico"
+    ]
+  }
+}
