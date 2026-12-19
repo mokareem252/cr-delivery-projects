@@ -250,3 +250,81 @@ html.cr-shell-active body > *:not(#crShell):not(#crOfflineOverlay):not(#crNative
 }
 .cr-off-ico svg { width: 26px; height: 26px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 .cr-off-btn { width: 100%; height: 40px; border-radius: 10px; border: 0; cursor: pointer; background: #a3e635; color: #0b1402; font-family: inherit; font-size: 13px; font-weight: 800; }
+
+.cr-card-id { direction: ltr; unicode-bidi: isolate; display: inline-block; }
+.cr-card-inputs { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
+.cr-card-input {
+  width: 100%; height: 36px; border-radius: 9px; padding: 0 12px;
+  background: var(--cr-surface); border: 1px solid var(--cr-border-strong);
+  color: var(--cr-text); font-family: inherit; font-size: 12.5px; font-weight: 600;
+  outline: none;
+}
+.cr-card-input:focus { border-color: var(--cr-brand); }
+.cr-btn-act:disabled { opacity: 0.45; cursor: not-allowed; filter: grayscale(0.4); }
+
+/* Universal Dark Modal Mirror for Radix Dialogs (Accept Time / Extend Time / Reject / Confirm) */
+#crModalOverlay {
+  position: fixed; inset: 0; z-index: 99998; direction: rtl;
+  background: rgba(5, 5, 10, 0.78);
+  display: none; align-items: center; justify-content: center; padding: 20px;
+  font-family: 'Cairo', system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+#crModalOverlay.open { display: flex; }
+.cr-mdl {
+  width: 100%; max-width: 480px; max-height: 88vh;
+  background: var(--cr-surface, #13131a); border: 1px solid var(--cr-border-strong, rgba(255,255,255,0.14));
+  border-radius: 18px; display: flex; flex-direction: column; overflow: hidden;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65); color: var(--cr-text, #f4f4f6);
+}
+.cr-mdl-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 16px 20px; border-bottom: 1px solid var(--cr-border, rgba(255,255,255,0.08));
+}
+.cr-mdl-title { font-size: 16px; font-weight: 800; margin: 0; color: var(--cr-text, #f4f4f6); }
+.cr-mdl-close {
+  width: 32px; height: 32px; border-radius: 9px; border: 0; cursor: pointer;
+  background: var(--cr-surface-2, #1b1b24); color: var(--cr-muted, #8a8a9b);
+  display: inline-flex; align-items: center; justify-content: center; font-size: 18px;
+}
+.cr-mdl-close:hover { background: var(--cr-surface-hover, #23232f); color: var(--cr-text, #f4f4f6); }
+.cr-mdl-body {
+  padding: 18px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px;
+}
+.cr-mdl-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.cr-mdl-chip {
+  height: 38px; padding: 0 15px; border-radius: 999px; cursor: pointer;
+  font-family: inherit; font-size: 13px; font-weight: 700;
+  background: var(--cr-surface-2, #1b1b24); border: 1px solid var(--cr-border-strong, rgba(255,255,255,0.14));
+  color: var(--cr-text-soft, #c4c4d0); transition: all 0.14s ease;
+}
+.cr-mdl-chip:hover { border-color: var(--cr-brand, #7c3aed); color: var(--cr-text, #f4f4f6); }
+.cr-mdl-chip.active {
+  background: var(--cr-lime, #a3e635); color: var(--cr-lime-fg, #0b1402);
+  border-color: var(--cr-lime, #a3e635); font-weight: 800;
+}
+.cr-mdl-text { font-size: 13px; color: var(--cr-text-soft, #c4c4d0); line-height: 1.6; margin: 0; }
+.cr-mdl-status {
+  padding: 10px 14px; border-radius: 10px; font-size: 12.5px; font-weight: 600; line-height: 1.5;
+  background: var(--cr-warn-soft, rgba(245,158,11,0.12));
+  border: 1px solid rgba(245,158,11,0.35); color: #fcd34d;
+}
+.cr-mdl-input, .cr-mdl-textarea {
+  width: 100%; border-radius: 10px; padding: 9px 12px;
+  background: var(--cr-surface-2, #1b1b24); border: 1px solid var(--cr-border-strong, rgba(255,255,255,0.14));
+  color: var(--cr-text, #f4f4f6); font-family: inherit; font-size: 13px; font-weight: 600; outline: none;
+}
+.cr-mdl-input { height: 40px; }
+.cr-mdl-textarea { min-height: 76px; resize: vertical; }
+.cr-mdl-input:focus, .cr-mdl-textarea:focus { border-color: var(--cr-brand, #7c3aed); }
+.cr-mdl-foot {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 14px 20px; border-top: 1px solid var(--cr-border, rgba(255,255,255,0.08));
+}
+.cr-mdl-btn {
+  flex: 1; min-width: 110px; height: 40px; border-radius: 10px; padding: 0 16px;
+  border: 0; cursor: pointer; font-family: inherit; font-size: 13.5px; font-weight: 800;
+  background: var(--cr-lime, #a3e635); color: var(--cr-lime-fg, #0b1402);
+}
+.cr-mdl-btn.danger { background: rgba(244,63,94,0.16); color: #fb7185; border: 1px solid rgba(244,63,94,0.4); }
+.cr-mdl-btn.ghost { background: var(--cr-surface-2, #1b1b24); color: var(--cr-text-soft, #c4c4d0); border: 1px solid var(--cr-border-strong, rgba(255,255,255,0.14)); flex: 0 0 auto; }
+.cr-mdl-btn:disabled { opacity: 0.45; cursor: not-allowed; }
