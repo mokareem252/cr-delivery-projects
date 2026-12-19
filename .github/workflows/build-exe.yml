@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "cr_dash_restaurants_exe_4.zip"
+      - "cr_dash_restaurants_exe_5.zip"
       - ".github/workflows/build-exe.yml"
   workflow_dispatch:
 
@@ -27,7 +27,7 @@ jobs:
       - name: Extract new project files
         shell: pwsh
         run: |
-          $archive = Join-Path $env:GITHUB_WORKSPACE "cr_dash_restaurants_exe_4.zip"
+          $archive = Join-Path $env:GITHUB_WORKSPACE "cr_dash_restaurants_exe_5.zip"
           if (-not (Test-Path -LiteralPath $archive)) { throw "New CR Dashboard archive is missing." }
           $extractDir = Join-Path $env:RUNNER_TEMP "cr-dashboard-source"
           New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
