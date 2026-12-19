@@ -44,16 +44,16 @@ jobs:
           if (-not $manifest) { throw "No package.json found in the branded archive." }
           $projectDir = $manifest.DirectoryName
           $pkg = Get-Content -LiteralPath $manifest.FullName -Raw | ConvertFrom-Json
-          if (-not $pkg.productName) { throw "Missing productName in package.json." }
+          if (-not $pkg.build -or -not $pkg.build.productName) { throw "Missing build.productName in package.json." }
           if (-not (Test-Path (Join-Path $projectDir "assets/cr-delivery.ico"))) { throw "Windows icon is missing." }
           if (-not (Test-Path (Join-Path $projectDir "assets/cr-delivery-logo.webp"))) { throw "Brand logo image is missing." }
 
           "PROJECT_DIR=$projectDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "APP_VERSION=$($pkg.version)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "PRODUCT_NAME=$($pkg.productName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "PRODUCT_NAME=$($pkg.build.productName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "RELEASE_TAG=cr-live-captains-logo-v$($pkg.version)-2026-12-19" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "Verified source ZIP SHA256: $actualHash"
-          Write-Host "Project: $($pkg.productName) $($pkg.version)"
+          Write-Host "Project: $($pkg.build.productName) $($pkg.version)"
 
       - name: Install dependencies
         shell: pwsh
