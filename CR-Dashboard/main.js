@@ -12,8 +12,9 @@ app.commandLine.appendSwitch('js-flags', '--max-old-space-size=256');
 let mainWindow = null;
 let tray = null;
 let isQuitting = false;
-let alertActive = false;
+let lastNotifyAt = 0;
 
+const NOTIFY_COOLDOWN_MS = 25000;
 const startHidden = process.argv.includes('--hidden');
 
 // Single instance lock so only 1 lightweight copy runs
@@ -22,12 +23,16 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-    }
+    focusMainWindow();
   });
+}
+
+function focusMainWindow() {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.setAlwaysOnTop(false);
+  mainWindow.show();
+  mainWindow.focus();
 }
 
 function loadAppIcon(fileName) {
@@ -59,6 +64,7 @@ function createWindow() {
     minWidth: 920,
     minHeight: 600,
     show: !startHidden,
+    alwaysOnTop: false,
     title: 'CR Dash board',
     icon: loadAppIcon('icon.png'),
     backgroundColor: '#0b0b0f',
@@ -69,7 +75,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: false,
-      backgroundThrottling: false // Keeps order alarms & live socket firing in Tray!
+      backgroundThrottling: false // Keeps repeating order sound & live socket running in background/Tray!
     }
   });
 
@@ -92,13 +98,17 @@ function createWindow() {
   mainWindow.on('close', (e) => {
     if (!isQuitting) {
       e.preventDefault();
+      mainWindow.setAlwaysOnTop(false);
       mainWindow.hide();
       if (Notification.isSupported()) {
-        new Notification({
+        const n = new Notification({
           title: 'CR Dash board يعمل في الخلفية',
-          body: 'البرنامج لسه شغال وهيرن فوراً ويجيبلك إشعار أول ما يوصل أي أوردر جديد.',
-          icon: loadAppIcon('icon.png')
-        }).show();
+          body: 'هيفضل شغال من غير ما يغطي على الكاشير، وأول ما ييجي أوردر هيرن ويبعتلك إشعار.',
+          icon: loadAppIcon('icon.png'),
+          silent: true
+        });
+        n.on('click', () => focusMainWindow());
+        n.show();
       }
     }
   });
@@ -108,7 +118,7 @@ function createTray() {
   tray = new Tray(loadAppIcon('tray-icon.png'));
   tray.setToolTip('CR Dash board — جاهز لاستقبال الطلبات');
   const menu = Menu.buildFromTemplate([
-    { label: 'فتح CR Dash board', click: () => { mainWindow?.show(); mainWindow?.focus(); } },
+    { label: 'فتح CR Dash board', click: () => focusMainWindow() },
     { label: 'تحديث الصفحة', click: () => { mainWindow?.webContents.reload(); } },
     { type: 'separator' },
     { label: 'إغلاق نهائي (إيقاف التنبيهات)', click: () => { isQuitting = true; app.quit(); } }
@@ -116,37 +126,45 @@ function createTray() {
   tray.setContextMenu(menu);
   tray.on('click', () => {
     if (!mainWindow) return;
-    if (mainWindow.isVisible()) mainWindow.focus();
-    else { mainWindow.show(); mainWindow.focus(); }
+    if (mainWindow.isVisible() && !mainWindow.isMinimized()) {
+      mainWindow.focus();
+    } else {
+      focusMainWindow();
+    }
   });
 }
 
+// NEVER force window Always-On-Top or steal focus from the restaurant cashier app!
+// Keep repeating sound alive in background + flash taskbar + show clickable Windows Notification.
 ipcMain.on('cr-dash:urgent-alert', (_event, payload = {}) => {
   if (!mainWindow) return;
-  const { title = 'طلب جديد في CR Delivery!', body = 'يرجى قبول الطلب الآن', forceTop = true } = payload;
+  const { title = 'طلب جديد في CR Delivery!', body = 'اضغط هنا لفتح الطلب وقبوله الآن', forceToast = false } = payload;
 
-  if (!mainWindow.isVisible()) mainWindow.show();
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.flashFrame(true);
-
-  if (forceTop) {
-    alertActive = true;
-    mainWindow.setAlwaysOnTop(true, 'screen-saver');
-    mainWindow.focus();
+  mainWindow.setAlwaysOnTop(false);
+  if (mainWindow.isVisible()) {
+    mainWindow.flashFrame(true);
   }
 
-  if (Notification.isSupported()) {
-    new Notification({ title, body, icon: loadAppIcon('icon.png'), urgency: 'critical', silent: true }).show();
+  const now = Date.now();
+  if (Notification.isSupported() && (forceToast || now - lastNotifyAt >= NOTIFY_COOLDOWN_MS)) {
+    lastNotifyAt = now;
+    const notif = new Notification({
+      title,
+      body,
+      icon: loadAppIcon('icon.png'),
+      urgency: 'critical',
+      silent: true // Audio is looped reliably by overlay.js with the user's chosen tone
+    });
+    notif.on('click', () => focusMainWindow());
+    notif.show();
   }
 });
 
 ipcMain.on('cr-dash:clear-alert', () => {
   if (!mainWindow) return;
+  lastNotifyAt = 0;
   mainWindow.flashFrame(false);
-  if (alertActive) {
-    alertActive = false;
-    mainWindow.setAlwaysOnTop(false);
-  }
+  mainWindow.setAlwaysOnTop(false);
 });
 
 ipcMain.on('cr-dash:update-badge', (_event, payload = {}) => {
