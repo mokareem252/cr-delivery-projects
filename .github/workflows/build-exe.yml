@@ -1,0 +1,210 @@
+name: Build CR Dashboard Windows EXE
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cr_dash_restaurants_exe_3.zip"
+      - ".github/workflows/build-exe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Validate and build CR Dashboard
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: "cr_dash_restaurants_exe_3.zip"
+
+      - name: Extract new project files
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:GITHUB_WORKSPACE "cr_dash_restaurants_exe_3.zip"
+          if (-not (Test-Path -LiteralPath $archive)) { throw "New CR Dashboard archive is missing." }
+          $extractDir = Join-Path $env:RUNNER_TEMP "cr-dashboard-source"
+          New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+          Expand-Archive -LiteralPath $archive -DestinationPath $extractDir -Force
+
+          $manifest = Get-ChildItem -LiteralPath $extractDir -Filter "package.json" -File -Recurse |
+            Sort-Object { $_.FullName.Length } | Select-Object -First 1
+          if (-not $manifest) { throw "No package.json found in the uploaded archive." }
+
+          $sourceDir = $manifest.DirectoryName
+          $projectDir = Join-Path $env:GITHUB_WORKSPACE "CR-Dashboard"
+          New-Item -ItemType Directory -Path $projectDir -Force | Out-Null
+          Get-ChildItem -LiteralPath $sourceDir -Force | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $projectDir -Recurse -Force
+          }
+
+          "PROJECT_DIR=$projectDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Source project copied from: $sourceDir"
+          Get-ChildItem -LiteralPath $projectDir -Force | Select-Object Name,Length,Mode | Format-Table -AutoSize
+
+      - name: Validate main process settings and required files
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+
+          $requiredFiles = @("main.js", "preload.js", "overlay.js", "overlay.css", "icon.png", "tray-icon.png", "package.json")
+          foreach ($file in $requiredFiles) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Required project file is missing from the project folder: $file" }
+          }
+
+          $main = Get-Content -LiteralPath "main.js" -Raw
+          $requiredMainStrings = @(
+            "https://dashboard.cr7-delivery.com/orders",
+            "persist:cr_dash",
+            "backgroundThrottling: false",
+            "--max-old-space-size=256",
+            "--hidden",
+            "setLoginItemSettings"
+          )
+          foreach ($value in $requiredMainStrings) {
+            if (-not $main.Contains($value)) { throw "main.js is missing a required existing setting: $value" }
+          }
+          if ($main.Contains("admin.cr7-delivery.com")) {
+            throw "main.js still contains the old admin.cr7-delivery.com address."
+          }
+          Write-Host "Verified dashboard URL, persistent session partition, backgroundThrottling, memory flag, hidden flag and Startup setting."
+          Write-Host "main.js is not being rewritten by this workflow."
+
+      - name: Configure Electron Builder without changing app logic
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+          $manifestPath = Join-Path $env:PROJECT_DIR "package.json"
+          $pkg = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+
+          if (-not $pkg.build) {
+            $pkg | Add-Member -NotePropertyName build -NotePropertyValue ([pscustomobject]@{}) -Force
+          }
+          if (-not $pkg.build.win) {
+            $pkg.build | Add-Member -NotePropertyName win -NotePropertyValue ([pscustomobject]@{}) -Force
+          }
+
+          $existing = @()
+          if ($pkg.build.files) {
+            if ($pkg.build.files -is [string]) { $existing = @([string]$pkg.build.files) }
+            else { $existing = @($pkg.build.files | ForEach-Object { [string]$_ }) }
+          }
+          $required = @("main.js", "preload.js", "overlay.js", "overlay.css", "icon.png", "tray-icon.png", "icon.ico")
+          $files = [System.Collections.Generic.List[string]]::new()
+          foreach ($item in $existing) { if ($item -and -not $files.Contains($item)) { [void]$files.Add($item) } }
+          foreach ($item in $required) { if (-not $files.Contains($item)) { [void]$files.Add($item) } }
+
+          $pkg.build | Add-Member -NotePropertyName files -NotePropertyValue @($files.ToArray()) -Force
+          $pkg.build.win | Add-Member -NotePropertyName target -NotePropertyValue @(@{ target = "nsis"; arch = @("x64") }) -Force
+          $pkg.build.win | Add-Member -NotePropertyName icon -NotePropertyValue "icon.ico" -Force
+
+          $pkg | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $manifestPath -Encoding utf8
+          Write-Host "build.files:"
+          $pkg.build.files | ForEach-Object { Write-Host " - $_" }
+          Write-Host "build.win:"
+          $pkg.build.win | ConvertTo-Json -Depth 20
+
+      - name: Check JavaScript syntax before building
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+          node --check main.js
+          if ($LASTEXITCODE -ne 0) { throw "node --check failed for main.js" }
+          node --check preload.js
+          if ($LASTEXITCODE -ne 0) { throw "node --check failed for preload.js" }
+          node --check overlay.js
+          if ($LASTEXITCODE -ne 0) { throw "node --check failed for overlay.js" }
+          Write-Host "All three JavaScript syntax checks passed."
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+          if (Test-Path -LiteralPath "package-lock.json") {
+            npm ci --no-audit --no-fund
+          } else {
+            npm install --no-audit --no-fund
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Project dependency installation failed." }
+
+          npm install --no-save --no-package-lock --no-audit --no-fund sharp png-to-ico
+          if ($LASTEXITCODE -ne 0) { throw "Could not install temporary icon conversion tools." }
+
+      - name: Convert icon.png to 256x256 icon.ico
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+          @'
+          const fs = require("node:fs");
+          const sharp = require("sharp");
+          const pngToIco = require("png-to-ico");
+
+          (async () => {
+            const png = await sharp("icon.png")
+              .resize(256, 256, {
+                fit: "contain",
+                background: { r: 0, g: 0, b: 0, alpha: 0 }
+              })
+              .png()
+              .toBuffer();
+            const ico = await pngToIco([png]);
+            fs.writeFileSync("icon.ico", ico);
+            console.log("Created icon.ico from icon.png at 256x256.");
+          })().catch(error => {
+            console.error(error);
+            process.exit(1);
+          });
+          '@ | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP "make-icon.cjs") -Encoding utf8
+          node (Join-Path $env:RUNNER_TEMP "make-icon.cjs")
+          if ($LASTEXITCODE -ne 0) { throw "Could not convert icon.png to icon.ico." }
+          if (-not (Test-Path -LiteralPath "icon.ico")) { throw "icon.ico was not created." }
+
+      - name: Build NSIS x64 Setup EXE
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+          npx electron-builder --win nsis --publish never
+          if ($LASTEXITCODE -ne 0) { throw "electron-builder failed." }
+
+      - name: Verify EXE output
+        shell: pwsh
+        run: |
+          $exeFiles = @(Get-ChildItem -LiteralPath (Join-Path $env:PROJECT_DIR "dist") -Filter "*.exe" -File -Recurse)
+          $exeFiles | ForEach-Object { Write-Host "$($_.Name) — $([math]::Round($_.Length / 1MB, 2)) MB" }
+          if ($exeFiles.Count -lt 1) { throw "No Setup EXE file was produced." }
+
+      - name: Upload dist EXE as downloadable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CR-Dashboard-Windows-Setup
+          path: CR-Dashboard/dist/*.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Save updated project files in repository
+        shell: pwsh
+        run: |
+          Set-Location $env:GITHUB_WORKSPACE
+          Remove-Item -LiteralPath (Join-Path $env:PROJECT_DIR "node_modules") -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath (Join-Path $env:PROJECT_DIR "dist") -Recurse -Force -ErrorAction SilentlyContinue
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- CR-Dashboard
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "CR-Dashboard source files are already up to date."
+          } else {
+            git commit -m "Update CR Dashboard project and Windows build configuration"
+            if ($LASTEXITCODE -ne 0) { throw "Could not commit the updated CR Dashboard project." }
+            git push origin HEAD:main
+            if ($LASTEXITCODE -ne 0) { throw "Could not push the updated CR Dashboard project." }
+          }
