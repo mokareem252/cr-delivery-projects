@@ -55,9 +55,8 @@ jobs:
 
       - name: Check JavaScript syntax and required behavior
         shell: pwsh
+        working-directory: CR-Dashboard
         run: |
-          Set-Location (Join-Path $env:GITHUB_WORKSPACE "CR-Dashboard")
-
           node --check main.js
           if ($LASTEXITCODE -ne 0) { throw "node --check failed: main.js" }
           node --check preload.js
