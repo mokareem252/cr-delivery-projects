@@ -1,12 +1,14 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain, Notification, nativeImage, session } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, Notification, nativeImage, session, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
 const DASH_URL = 'https://dashboard.cr7-delivery.com/orders';
 const PARTITION = 'persist:cr_dash';
 
-// Lower RAM/GPU footprint on weak Core i3 / 4GB DDR3 machines
+// Lower RAM/GPU footprint on weak Core i3 / 4GB DDR3 machines while keeping Tray audio & timers reliable
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=256');
 
 let mainWindow = null;
@@ -84,6 +86,15 @@ function createWindow() {
     cb(permission === 'notifications' || permission === 'media');
   });
 
+  // Open external links (Google Maps, tel:, etc.) in system default browser instead of blank Electron popup
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url && !url.startsWith('https://dashboard.cr7-delivery.com')) {
+      shell.openExternal(url).catch(() => {});
+      return { action: 'deny' };
+    }
+    return { action: 'allow' };
+  });
+
   mainWindow.loadURL(DASH_URL);
 
   mainWindow.webContents.on('did-finish-load', () => injectOverlay(mainWindow));
@@ -114,16 +125,42 @@ function createWindow() {
   });
 }
 
-function createTray() {
-  tray = new Tray(loadAppIcon('tray-icon.png'));
-  tray.setToolTip('CR Dash board — جاهز لاستقبال الطلبات');
-  const menu = Menu.buildFromTemplate([
+function getAutoStartEnabled() {
+  try {
+    return !!app.getLoginItemSettings({ path: process.execPath, args: ['--hidden'] }).openAtLogin;
+  } catch {
+    return true;
+  }
+}
+
+function buildTrayMenu() {
+  return Menu.buildFromTemplate([
     { label: 'فتح CR Dash board', click: () => focusMainWindow() },
-    { label: 'تحديث الصفحة', click: () => { mainWindow?.webContents.reload(); } },
+    { label: 'تحديث الطلبات', click: () => { mainWindow?.webContents.reload(); } },
+    { type: 'separator' },
+    {
+      label: 'تشغيل تلقائي مع الويندوز',
+      type: 'checkbox',
+      checked: getAutoStartEnabled(),
+      click: (item) => {
+        try {
+          app.setLoginItemSettings({
+            openAtLogin: item.checked,
+            path: process.execPath,
+            args: ['--hidden']
+          });
+        } catch {}
+      }
+    },
     { type: 'separator' },
     { label: 'إغلاق نهائي (إيقاف التنبيهات)', click: () => { isQuitting = true; app.quit(); } }
   ]);
-  tray.setContextMenu(menu);
+}
+
+function createTray() {
+  tray = new Tray(loadAppIcon('tray-icon.png'));
+  tray.setToolTip('CR Dash board — جاهز لاستقبال الطلبات');
+  tray.setContextMenu(buildTrayMenu());
   tray.on('click', () => {
     if (!mainWindow) return;
     if (mainWindow.isVisible() && !mainWindow.isMinimized()) {
@@ -153,7 +190,7 @@ ipcMain.on('cr-dash:urgent-alert', (_event, payload = {}) => {
       body,
       icon: loadAppIcon('icon.png'),
       urgency: 'critical',
-      silent: true // Audio is looped reliably by overlay.js with the user's chosen tone
+      silent: true // Audio is looped reliably by overlay.js with the user's chosen tone & volume
     });
     notif.on('click', () => focusMainWindow());
     notif.show();

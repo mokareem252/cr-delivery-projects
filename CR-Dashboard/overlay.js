@@ -10,11 +10,14 @@
   let audioCtx = null, snoozeUntil = 0, lastAlarmAt = 0;
   let newFirstSeenAt = null, confFirstSeenAt = null;
   let selectedTone = localStorage.getItem('cr_dash_tone') || 'urgent';
-  let wasAlerting = false, previewTimer = null, failCount = 0;
+  let selectedVolume = Math.min(1, Math.max(0.5, parseFloat(localStorage.getItem('cr_dash_vol') || '0.85') || 0.85));
+  let activeTab = 'all';
+  let wasAlerting = false, wasOffline = false, previewTimer = null, failCount = 0;
   let userViewingNative = false;
 
   const CHECK_SVG = '<svg class="ico ico-sm" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
   const PLAY_SVG  = '<svg class="ico ico-sm" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+  const CLOCK_SVG = '<svg class="ico ico-sm" style="width:12px;height:12px;" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
 
   function ensureAudio() {
     try {
@@ -42,7 +45,7 @@
         osc.type = kind === 'urgent' ? 'triangle' : 'sine';
         osc.frequency.setValueAtTime(freq, now + offset);
         gain.gain.setValueAtTime(0.001, now + offset);
-        gain.gain.exponentialRampToValueAtTime(0.24, now + offset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(Math.max(0.05, 0.28 * selectedVolume), now + offset + 0.02);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
         osc.connect(gain); gain.connect(ctx.destination);
         osc.start(now + offset); osc.stop(now + offset + dur + 0.02);
@@ -137,6 +140,11 @@
     return bestWithBtns || lastSingleCard;
   }
 
+  function parseClockMins(str) {
+    const m = (str || '').match(/^(\d{1,3}):(\d{2})$/);
+    return m ? parseInt(m[1], 10) : -1;
+  }
+
   function extractColumnCards(found, colKey) {
     if (!found) return [];
     const cards = [];
@@ -153,20 +161,30 @@
       const idLine = (a.textContent || '').trim().replace(/^#/, '');
       const elapsedEl = cardRoot.querySelector('header span bdi, header span');
       const timeLine = elapsedEl && elapsedEl !== a ? (elapsedEl.textContent || '').trim() : '';
-      const itemsList = Array.from(cardRoot.querySelectorAll('[data-slot="order-items-brief"] li')).map(li => (li.innerText || li.textContent || '').replace(/\s+/g, ' ').trim());
-      const metaPs = Array.from(cardRoot.querySelectorAll(':scope > p')).map(p => (p.innerText || p.textContent || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
-      const bodyLines = [...metaPs.slice(0, 2), ...itemsList.slice(0, 4), ...metaPs.slice(2, 3)];
-      if (bodyLines.length === 0) {
-        const raw = (cardRoot.innerText || cardRoot.textContent || '');
-        bodyLines.push(...raw.split('\n').map(s => s.trim()).filter(s => s && s.length < 120 && !s.includes('CR7-')).slice(0, 5));
-      }
+      const itemsList = Array.from(cardRoot.querySelectorAll('[data-slot="order-items-brief"] li'))
+        .map(li => (li.textContent || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+      const metaPs = Array.from(cardRoot.querySelectorAll(':scope > p'))
+        .map(p => (p.textContent || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+
+      const summary = metaPs.find(p => p.includes('أصناف') || p.includes('حساب المكان')) || '';
+      const posCode = metaPs.find(p => p.includes('رقم نظامك')) || '';
+      const payment = metaPs.find(p => /كاش|نقد|محفظة|إنستاباي|فودافون|أونلاين|بطاقة/.test(p)) || '';
+      const statusHint = metaPs.find(p => /بانتظار|لسه|ماتدفعش|أكّد|أكد/.test(p)) || '';
+
       const btns = Array.from(cardRoot.querySelectorAll('button, [role="button"]')).filter(b => {
         if (isInsideOurUI(b)) return false;
         const bt = getBtnLabel(b);
         return bt.length > 0 && bt.length < 32;
       });
       const inputs = Array.from(cardRoot.querySelectorAll('input:not([type="hidden"])')).filter(inp => !isInsideOurUI(inp));
-      cards.push({ colKey, href, id: idLine, body: bodyLines.join('\n'), time: timeLine, countdown, btns, inputs });
+      cards.push({
+        colKey, href, id: idLine,
+        summary, posCode, payment, statusHint,
+        items: itemsList.slice(0, 6),
+        time: timeLine, elapsedMins: parseClockMins(timeLine),
+        countdown, countdownMins: parseClockMins(countdown),
+        btns, inputs
+      });
     }
     return cards;
   }
@@ -541,6 +559,38 @@
     });
   }
 
+  function readBoardSnapshot() {
+    const res = {
+      counts: { new: 0, waiting: 0, confirmed: 0, preparing: 0, ready: 0 },
+      cards: { new: [], waiting: [], confirmed: [], preparing: [], ready: [] },
+      lastUpdateText: '',
+      sig: ''
+    };
+    try {
+      for (const spec of COLUMN_SPECS) {
+        const found = findColumnElement(spec.match);
+        res.counts[spec.key] = readExactCount(found);
+        if (res.cards[spec.key]) res.cards[spec.key] = extractColumnCards(found, spec.key);
+      }
+      const updEl = Array.from(document.querySelectorAll('p, span, div')).find(el => !isInsideOurUI(el) && el.children.length === 0 && (el.textContent || '').includes('آخر تحديث'));
+      if (updEl) res.lastUpdateText = updEl.textContent.trim();
+      res.sig = JSON.stringify({
+        c: res.counts,
+        t: activeTab,
+        u: res.lastUpdateText,
+        ids: [
+          ...res.cards.new.map(x => 'n:' + x.id + ':' + x.elapsedMins + ':' + x.btns.length + ':' + x.btns.map(b => b.disabled ? 1 : 0).join('')),
+          ...res.cards.waiting.map(x => 'w:' + x.id + ':' + x.statusHint),
+          ...res.cards.confirmed.map(x => 'c:' + x.id + ':' + x.elapsedMins + ':' + x.btns.length + ':' + x.inputs.length + ':' + x.btns.map(b => b.disabled ? 1 : 0).join('')),
+          ...res.cards.preparing.map(x => 'p:' + x.id + ':' + x.countdown + ':' + x.btns.length + ':' + x.btns.map(b => b.disabled ? 1 : 0).join('')),
+          ...res.cards.ready.map(x => 'r:' + x.id + ':' + x.btns.length + ':' + x.btns.map(b => b.disabled ? 1 : 0).join('')),
+          hasNativeModalOpen() ? 'm:1' : 'm:0'
+        ]
+      });
+    } catch {}
+    return res;
+  }
+
   function isOrdersBoardRoute() {
     return location.pathname === '/orders' || location.pathname === '/orders/';
   }
@@ -619,6 +669,11 @@
                 <button class="cr-tone" data-tone="chime"><div class="cr-tone-meta"><span class="cr-tone-name">رنة واضحة</span><span class="cr-tone-desc">نغمة ثلاثية مريحة ومسموعة</span></div><span class="cr-tone-chk">${PLAY_SVG}</span></button>
                 <button class="cr-tone" data-tone="ping"><div class="cr-tone-meta"><span class="cr-tone-name">بينج سريع</span><span class="cr-tone-desc">نقرات عالية تلفت الانتباه</span></div><span class="cr-tone-chk">${PLAY_SVG}</span></button>
                 <button class="cr-tone" data-tone="soft"><div class="cr-tone-meta"><span class="cr-tone-name">نغمة هادئة</span><span class="cr-tone-desc">مناسبة للصالة الهادئة</span></div><span class="cr-tone-chk">${PLAY_SVG}</span></button>
+                <div class="cr-vol-row">
+                  <span>الصوت</span>
+                  <input type="range" class="cr-vol-slider" id="crVolSlider" min="50" max="100" step="5" value="${Math.round(selectedVolume * 100)}" />
+                  <span class="cr-vol-pct" id="crVolPct">${Math.round(selectedVolume * 100)}%</span>
+                </div>
               </div>
             </div>
             <button class="cr-ico-btn" id="crRefreshBtn" title="تحديث البيانات">
@@ -651,6 +706,12 @@
             <div class="cr-zone-head">
               <div class="cr-zone-title"><svg class="ico ico-sm" style="color:#38bdf8" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg><span>المتابعة</span></div>
               <span class="cr-zone-sub" id="crLastUpd">مباشر</span>
+            </div>
+            <div class="cr-tabs" id="crFollowTabs">
+              <button type="button" class="cr-tab active" data-tab="all">الكل <span class="cr-tab-cnt" id="crTabAll">0</span></button>
+              <button type="button" class="cr-tab" data-tab="waiting">بانتظار العميل <span class="cr-tab-cnt" id="crTabWait">0</span></button>
+              <button type="button" class="cr-tab" data-tab="preparing">جارٍ التحضير <span class="cr-tab-cnt" id="crTabPrep">0</span></button>
+              <button type="button" class="cr-tab" data-tab="ready">جاهز <span class="cr-tab-cnt" id="crTabReady">0</span></button>
             </div>
             <div class="cr-list" id="crActiveList"></div>
           </div>
@@ -714,21 +775,73 @@
       syncTone();
       playPreview(selectedTone);
     }));
+    const volSlider = document.getElementById('crVolSlider');
+    const volPct = document.getElementById('crVolPct');
+    if (volSlider) {
+      volSlider.addEventListener('input', (e) => {
+        e.stopPropagation();
+        const pct = parseInt(volSlider.value, 10) || 85;
+        selectedVolume = Math.min(1, Math.max(0.5, pct / 100));
+        if (volPct) volPct.textContent = pct + '%';
+        try { localStorage.setItem('cr_dash_vol', String(selectedVolume)); } catch {}
+      });
+      volSlider.addEventListener('change', () => playToneOnce(selectedTone));
+    }
+
+    shell.querySelectorAll('[data-tab]').forEach(tbtn => {
+      tbtn.addEventListener('click', () => {
+        activeTab = tbtn.dataset.tab || 'all';
+        shell.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('active', b === tbtn));
+        lastSig = '';
+        tick();
+      });
+    });
+
     document.addEventListener('click', (e) => { if (!e.target.closest('.cr-pop-wrap')) pop.classList.remove('open'); });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      pop.classList.remove('open');
+      const dtl = document.getElementById('crDetailOverlay');
+      if (dtl && dtl.classList.contains('open')) { dtl.classList.remove('open'); return; }
+      const mdl = document.getElementById('crModalOverlay');
+      if (mdl && mdl.classList.contains('open')) {
+        const realClose = modalBtnMap.get('close');
+        if (realClose) clickNativeBtn(realClose);
+      }
+    });
   }
 
   function renderCardsInto(container, cards, badgeClass, badgeLabel, cardClass) {
     if (cards.length === 0) return '';
     return cards.map((c, idx) => {
       const cid = `crCard_${c.colKey}_${idx}`;
+      let timePill = '';
+      if (c.countdown) {
+        const tCls = c.countdownMins === 0 ? 'danger' : (c.countdownMins > 0 && c.countdownMins < 5 ? 'warn' : 'prep');
+        timePill = `<span class="cr-time-pill ${tCls}" dir="ltr">${CLOCK_SVG}<span>${c.countdown}</span></span>`;
+      } else if (c.time) {
+        const isUrgentCol = c.colKey === 'new' || c.colKey === 'confirmed';
+        const tCls = isUrgentCol && c.elapsedMins >= 4 ? 'danger' : (isUrgentCol && c.elapsedMins >= 2 ? 'warn' : '');
+        timePill = `<span class="cr-time-pill ${tCls}" dir="ltr">${CLOCK_SVG}<span>${c.time}</span></span>`;
+      }
+      const metaLeft = [c.summary, c.posCode].filter(Boolean).join(' • ');
       return `
         <div class="cr-card ${cardClass}" data-card-id="${cid}">
           <div class="cr-card-top">
             <span class="cr-card-id" dir="ltr">#${c.id}</span>
             <span class="cr-badge ${badgeClass}">${badgeLabel}</span>
-            ${c.countdown ? `<span class="cr-badge b-prep" dir="ltr">⏱ ${c.countdown}</span>` : (c.time ? `<span dir="ltr" style="font-size:11.5px;color:var(--cr-muted);font-weight:700;">${c.time}</span>` : '')}
+            ${timePill}
           </div>
-          <div class="cr-card-body">${c.body || 'اضغط فتح التفاصيل لمراجعة الطلب'}</div>
+          ${(metaLeft || c.payment) ? `
+          <div class="cr-card-meta">
+            <span>${metaLeft || 'تفاصيل الطلب'}</span>
+            ${c.payment ? `<span class="cr-pay-tag">${c.payment}</span>` : ''}
+          </div>` : ''}
+          ${c.items && c.items.length ? `
+          <div class="cr-items-box">
+            ${c.items.map(it => `<div class="cr-item-line"><span class="cr-item-dot"></span><span>${it}</span></div>`).join('')}
+          </div>` : ''}
+          ${c.statusHint ? `<div class="cr-card-note">${c.statusHint}</div>` : ''}
           ${c.inputs && c.inputs.length ? `
           <div class="cr-card-inputs">
             ${c.inputs.map((inp, ii) => {
@@ -768,7 +881,8 @@
     }
   }
 
-  function tick() {
+  function tick() { try { tickInner(); } catch (e) { console.error('[CR Dash]', e); } }
+  function tickInner() {
     if (location.pathname.includes('/login')) {
       document.documentElement.classList.remove('cr-shell-active');
       const sh = document.getElementById('crShell'); if (sh) sh.style.display = 'none';
@@ -815,9 +929,20 @@
         (c.inputs || []).forEach((inp, ii) => liveInputMap.set(`crCard_${c.colKey}_${idx}__in_${ii}`, inp));
       });
       registerControls(snap.cards.new);
+      registerControls(snap.cards.waiting);
       registerControls(snap.cards.confirmed);
       registerControls(snap.cards.preparing);
       registerControls(snap.cards.ready);
+
+      const wC = snap.counts.waiting || 0;
+      const tAll = document.getElementById('crTabAll');
+      const tWait = document.getElementById('crTabWait');
+      const tPrep = document.getElementById('crTabPrep');
+      const tReady = document.getElementById('crTabReady');
+      if (tAll) tAll.textContent = wC + pC + rC;
+      if (tWait) tWait.textContent = wC;
+      if (tPrep) tPrep.textContent = pC;
+      if (tReady) tReady.textContent = rC;
 
       const urgentEl = document.getElementById('crUrgentList');
       const uHtml = renderCardsInto(urgentEl, snap.cards.new, 'b-new', 'طلب جديد', 'c-new')
@@ -825,9 +950,17 @@
       urgentEl.innerHTML = uHtml || `<div class="cr-empty"><div class="cr-empty-ico">${CHECK_SVG}</div><span>لا توجد طلبات منتظرة الآن</span><span style="font-size:11px;font-weight:500;">المراقبة اللايف شغالة تلقائياً</span></div>`;
 
       const activeEl = document.getElementById('crActiveList');
-      const aHtml = renderCardsInto(activeEl, snap.cards.preparing, 'b-prep', 'جارِ التحضير', 'c-prep')
-                  + renderCardsInto(activeEl, snap.cards.ready, 'b-ready', 'جاهز للتسليم', 'c-ready');
-      activeEl.innerHTML = aHtml || `<div class="cr-empty"><span>لا توجد طلبات قيد التحضير حالياً</span></div>`;
+      let aHtml = '';
+      if (activeTab === 'all' || activeTab === 'waiting') {
+        aHtml += renderCardsInto(activeEl, snap.cards.waiting, 'b-wait', 'بانتظار العميل', 'c-wait');
+      }
+      if (activeTab === 'all' || activeTab === 'preparing') {
+        aHtml += renderCardsInto(activeEl, snap.cards.preparing, 'b-prep', 'جارٍ التحضير', 'c-prep');
+      }
+      if (activeTab === 'all' || activeTab === 'ready') {
+        aHtml += renderCardsInto(activeEl, snap.cards.ready, 'b-ready', 'جاهز للتسليم', 'c-ready');
+      }
+      activeEl.innerHTML = aHtml || `<div class="cr-empty"><span>لا توجد طلبات في هذا القسم حالياً</span></div>`;
 
       shell.querySelectorAll('[data-real-click]').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -840,6 +973,7 @@
             const freshSnap = readBoardSnapshot();
             const allCards = [
               ...freshSnap.cards.new,
+              ...freshSnap.cards.waiting,
               ...freshSnap.cards.confirmed,
               ...freshSnap.cards.preparing,
               ...freshSnap.cards.ready
@@ -851,6 +985,8 @@
           }
 
           if (real && real.isConnected && !real.disabled) {
+            btn.classList.add('busy');
+            setTimeout(() => btn.classList.remove('busy'), 700);
             clickNativeBtn(real);
           } else if (real && real.disabled) {
             showToast('اكتب رقم الطلب في نظامك أولاً لتفعيل هذا الزر');
@@ -895,6 +1031,12 @@
               });
             }, 60);
           }
+        });
+        inp.addEventListener('keydown', (e) => {
+          if (e.key !== 'Enter') return;
+          const cardEl = inp.closest('.cr-card');
+          const primaryBtn = cardEl?.querySelector('[data-real-click]:not(:disabled)');
+          if (primaryBtn) primaryBtn.click();
         });
       });
       shell.querySelectorAll('[data-open-href]').forEach(btn => {
@@ -946,7 +1088,7 @@
       failCount = 2;
       if (pingEl) { pingEl.className = 'cr-ping bad'; pingEl.textContent = 'Offline'; }
       if (liveEl) { liveEl.className = 'cr-live offline'; liveEl.innerHTML = '<span class="cr-dot"></span> غير متصل'; }
-      if (ov) ov.classList.add('show');
+      wasOffline = true; if (ov) ov.classList.add('show');
       return;
     }
     const t0 = performance.now();
@@ -957,12 +1099,17 @@
       if (pingEl) { pingEl.className = 'cr-ping ' + (ms < 150 ? '' : ms < 350 ? 'med' : 'bad'); pingEl.textContent = ms + ' ms'; }
       if (liveEl) { liveEl.className = 'cr-live'; liveEl.innerHTML = '<span class="cr-dot"></span> متصل لايف'; }
       if (ov) ov.classList.remove('show');
+      if (wasOffline) {
+        wasOffline = false;
+        showToast('عاد الاتصال بالإنترنت — جاري تحديث الطلبات...');
+        setTimeout(() => location.reload(), 1200);
+      }
     } catch {
       failCount++;
       if (pingEl) { pingEl.className = 'cr-ping bad'; pingEl.textContent = 'Err'; }
       if (failCount >= 2) {
         if (liveEl) { liveEl.className = 'cr-live offline'; liveEl.innerHTML = '<span class="cr-dot"></span> غير متصل'; }
-        if (ov) ov.classList.add('show');
+        wasOffline = true; if (ov) ov.classList.add('show');
       }
     }
   }
