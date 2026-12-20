@@ -44,9 +44,14 @@ html.cr-shell-active body {
   overflow: hidden !important;
   background: #0b0b0f !important;
 }
-html.cr-shell-active body > *:not(#crShell):not(#crOfflineOverlay):not(#crNativeBackBar) {
+html.cr-shell-active body > *:not(#crShell):not(#crOfflineOverlay):not(#crNativeBackBar):not(#crModalOverlay):not(#crDetailOverlay):not(#crToast) {
   opacity: 0 !important;
   pointer-events: none !important;
+}
+/* Immune to Radix UI setting body { pointer-events: none } when dialogs open! */
+#crShell, #crModalOverlay, #crDetailOverlay, #crOfflineOverlay, #crNativeBackBar, #crToast {
+  opacity: 1 !important;
+  pointer-events: auto !important;
 }
 * { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
 

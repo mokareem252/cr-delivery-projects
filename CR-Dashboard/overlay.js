@@ -261,6 +261,12 @@
     const ov = ensureDetailOverlay();
     const box = document.getElementById('crDetailBox');
     ov.classList.add('open');
+    [ov, document.getElementById('crShell'), document.getElementById('crDetailOverlay')].forEach(el => {
+      if (!el) return;
+      if (el.hasAttribute('aria-hidden')) el.removeAttribute('aria-hidden');
+      if (el.hasAttribute('inert')) el.removeAttribute('inert');
+      if (el.hasAttribute('data-aria-hidden')) el.removeAttribute('data-aria-hidden');
+    });
     box.innerHTML = `
       <div class="cr-mdl-head">
         <h3 class="cr-mdl-title" dir="ltr">${orderIdLabel ? '#' + orderIdLabel : 'تفاصيل الطلب'}</h3>
@@ -394,6 +400,18 @@
     ov = document.createElement('div');
     ov.id = 'crModalOverlay';
     ov.innerHTML = `<div class="cr-mdl" id="crModalBox"></div>`;
+    // CRITICAL: Shield our mirrored modal from Radix UI DismissableLayer & FocusScope on document!
+    // Otherwise clicking any button inside #crModalOverlay makes Radix think you clicked "outside" and kills the dialog before click() fires.
+    ['pointerdown', 'mousedown', 'touchstart', 'focusin', 'focusout'].forEach(evt => {
+      ov.addEventListener(evt, (e) => { e.stopPropagation(); });
+    });
+    // Clicking the dark backdrop closes the native dialog cleanly via its close button
+    ov.addEventListener('click', (e) => {
+      if (e.target === ov) {
+        const realClose = modalBtnMap.get('close');
+        if (realClose) clickNativeBtn(realClose);
+      }
+    });
     document.body.appendChild(ov);
     return ov;
   }
