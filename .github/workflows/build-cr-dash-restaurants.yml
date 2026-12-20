@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "cr_dash_restaurants_exe_8.zip"
+      - "cr_dash_restaurants_exe_9.zip"
       - ".github/workflows/build-cr-dash-restaurants.yml"
   workflow_dispatch:
 
@@ -26,10 +26,10 @@ jobs:
       - name: Extract exact source files and commit them
         shell: pwsh
         run: |
-          $archive = Join-Path $env:GITHUB_WORKSPACE "cr_dash_restaurants_exe_8.zip"
-          if (-not (Test-Path $archive)) { throw "cr_dash_restaurants_exe_8.zip was not found." }
+          $archive = Join-Path $env:GITHUB_WORKSPACE "cr_dash_restaurants_exe_9.zip"
+          if (-not (Test-Path $archive)) { throw "cr_dash_restaurants_exe_9.zip was not found." }
 
-          $extractDir = Join-Path $env:RUNNER_TEMP "cr-dash-restaurants-source-8"
+          $extractDir = Join-Path $env:RUNNER_TEMP "cr-dash-restaurants-source-9"
           New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
           Expand-Archive -LiteralPath $archive -DestinationPath $extractDir -Force
 
@@ -45,12 +45,12 @@ jobs:
           git add "CR-Dashboard/main.js" "CR-Dashboard/overlay.js" "CR-Dashboard/overlay.css"
           git diff --cached --quiet
           if ($LASTEXITCODE -ne 0) {
-            git commit -m "Replace CR Dash source files from archive #8"
+            git commit -m "Replace CR Dash source files from archive #9"
             if ($LASTEXITCODE -ne 0) { throw "Git commit failed." }
             git push origin HEAD:main
             if ($LASTEXITCODE -ne 0) { throw "Git push failed." }
           } else {
-            Write-Host "The three source files already match archive #8; no source commit was needed."
+            Write-Host "The three source files already match archive #9; no source commit was needed."
           }
 
       - name: Check JavaScript syntax and required behavior
